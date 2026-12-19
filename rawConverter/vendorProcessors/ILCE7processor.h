@@ -9,6 +9,7 @@ class ILCE7processor : public BaseProcessor<ILCE7processor> {
 
 public:
    void setDNGPropertiesFromRaw();
+   void setCameraProfile(const char* dcpFilename);
    void setExifFromRaw(const dng_date_time_info& dateTimeNow,
                        const dng_string&         appNameVersion);
    void setXmpFromRaw(const dng_date_time_info& dateTimeNow,
@@ -22,4 +23,7 @@ protected:
    ILCE7processor(dng_host&                    host,
                   std::unique_ptr<LibRaw>      rawProcessor,
                   Exiv2::Image::UniquePtr      rawImage);
+
+private:
+   bool isILCE7CR() const;
 };

@@ -293,8 +293,10 @@ public:
                                       colors->black + colors->cblack[1],
                                       colors->black + colors->cblack[2],
                                       colors->black + colors->cblack[3]);
-        else
-            m_negative->SetBlackLevel(colors->black + colors->cblack[0], 0);
+        else {
+            for (int i = 0; i < iparams->colors; i++)
+                m_negative->SetBlackLevel(colors->black + colors->cblack[i], i);
+        }
 
         // Fixed properties (defaults)
         m_negative->SetBaselineExposure(0.0);

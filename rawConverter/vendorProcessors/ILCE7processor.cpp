@@ -186,18 +186,30 @@ ILCE7processor::ILCE7processor(dng_host&                    host,
     : BaseProcessor(host, std::move(rawProcessor), std::move(rawImage))
 {}
 
+bool ILCE7processor::isILCE7CR() const {
+    return std::strcmp(m_RawProcessor->imgdata.idata.model, "ILCE-7CR") == 0;
+}
+
 
 void ILCE7processor::setDNGPropertiesFromRaw() {
     BaseProcessor::setDNGPropertiesFromRaw();
 
-    // Adjust default crop using Sony-specific full-image-size tag.
+    // Sony's inset (0x74c7/0x74c8) is relative to the raw buffer, not
+    // the active area. Centering instead shifts the crop on padded ARWs.
+    const auto& sizes = m_RawProcessor->imgdata.sizes;
+    const auto& crop = sizes.raw_inset_crops[0];
+    const int left = int(crop.cleft) - sizes.left_margin;
+    const int top  = int(crop.ctop)  - sizes.top_margin;
     uint32 cropWidth, cropHeight;
-    if (getRawExifTag("Exif.Sony2.FullImageSize", 0, &cropHeight) &&
-        getRawExifTag("Exif.Sony2.FullImageSize", 1, &cropWidth)) {
-        int frameH = (cropWidth  > m_RawProcessor->imgdata.sizes.width)
-                     ? 0 : m_RawProcessor->imgdata.sizes.width  - cropWidth;
-        int frameV = (cropHeight > m_RawProcessor->imgdata.sizes.height)
-                     ? 0 : m_RawProcessor->imgdata.sizes.height - cropHeight;
+    if (isILCE7CR() && crop.cwidth && crop.cheight && left >= 0 && top >= 0 &&
+        left + crop.cwidth <= sizes.width && top + crop.cheight <= sizes.height) {
+        m_negative->SetDefaultCropOrigin(left, top);
+        m_negative->SetDefaultCropSize(crop.cwidth, crop.cheight);
+    }
+    else if (getRawExifTag("Exif.Sony2.FullImageSize", 0, &cropHeight) &&
+             getRawExifTag("Exif.Sony2.FullImageSize", 1, &cropWidth)) {
+        int frameH = (cropWidth  > sizes.width)  ? 0 : sizes.width  - cropWidth;
+        int frameV = (cropHeight > sizes.height) ? 0 : sizes.height - cropHeight;
         m_negative->SetDefaultCropOrigin(frameH / 2, frameV / 2);
         m_negative->SetDefaultCropSize(cropWidth, cropHeight);
     }
@@ -237,21 +249,61 @@ void ILCE7processor::setDNGPropertiesFromRaw() {
         m_negative->OpcodeList3().Append(opcode);
     }
 
-    // A7-specific fixed properties.
-    m_negative->SetWhiteLevel(16300, 0);
-    m_negative->SetWhiteLevel(16300, 1);
-    m_negative->SetWhiteLevel(16300, 2);
-    m_negative->SetWhiteLevel(16300, 3);
-    m_negative->SetGreenSplit(250);
-    m_negative->SetBaselineExposure(0.35);
-    m_negative->SetBaselineNoise(0.6);
-    m_negative->SetBaselineSharpness(1.33);
+    if (!isILCE7CR()) {
+        // These measurements and calibration constants are specific to the
+        // original ILCE-7 and must not override LibRaw's A7CR metadata.
+        m_negative->SetWhiteLevel(16300, 0);
+        m_negative->SetWhiteLevel(16300, 1);
+        m_negative->SetWhiteLevel(16300, 2);
+        m_negative->SetWhiteLevel(16300, 3);
+        m_negative->SetGreenSplit(250);
+        m_negative->SetBaselineExposure(0.35);
+        m_negative->SetBaselineNoise(0.6);
+        m_negative->SetBaselineSharpness(1.33);
+    }
+}
+
+
+void ILCE7processor::setCameraProfile(const char* dcpFilename) {
+    if (!isILCE7CR() || *dcpFilename || m_RawProcessor->imgdata.idata.colors != 3) {
+        BaseProcessor::setCameraProfile(dcpFilename);
+        return;
+    }
+
+    // ILCE-7CR Adobe Standard (2023), matrix calibration only. The two
+    // illuminants share the shot's AsShotNeutral, not an ILCE-7 lens matrix.
+    AutoPtr<dng_camera_profile> profile(new dng_camera_profile);
+    profile->SetName("raw2dng Sony ILCE-7CR");
+    profile->SetProfileCalibrationSignature("com.fimagena.raw2dng");
+    profile->SetCalibrationIlluminant1(lsStandardLightA);
+    profile->SetColorMatrix1(dng_matrix_3by3(
+         0.9185, -0.4857,  0.0505,
+        -0.3651,  1.1061,  0.2982,
+        -0.0161,  0.0698,  0.6769));
+    profile->SetForwardMatrix1(dng_matrix_3by3(
+         0.4616,  0.3771,  0.1256,
+         0.2079,  0.7562,  0.0359,
+         0.0798,  0.0011,  0.7442));
+
+    profile->SetCalibrationIlluminant2(lsD65);
+    profile->SetColorMatrix2(dng_matrix_3by3(
+         0.8200, -0.2976, -0.0719,
+        -0.4296,  1.2053,  0.2532,
+        -0.0429,  0.1282,  0.5774));
+    profile->SetForwardMatrix2(dng_matrix_3by3(
+         0.4677,  0.3226,  0.1740,
+         0.2670,  0.6792,  0.0539,
+         0.1207,  0.0037,  0.7007));
+    m_negative->AddProfile(profile);
 }
 
 
 void ILCE7processor::setExifFromRaw(const dng_date_time_info& dateTimeNow,
                                      const dng_string&         appNameVersion) {
     BaseProcessor::setExifFromRaw(dateTimeNow, appNameVersion);
+
+    if (isILCE7CR())
+        return;
 
     dng_exif* negExif = m_negative->GetExif();
 
